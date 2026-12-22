@@ -38,6 +38,12 @@ func NewViewSet[T any](db *gorm.DB, options ...ViewSetOption) *ViewSet[T] {
 	return &ViewSet[T]{db: db, Authorizer: config.Authorizer, PermissionModel: config.PermissionModel}
 }
 
+func withoutAssociations(db *gorm.DB) *gorm.DB {
+	// GORM's Omit replaces prior exclusions, including fields restricted by a scope.
+	omits := append([]string{clause.Associations}, db.Statement.Omits...)
+	return db.Session(&gorm.Session{}).Omit(omits...)
+}
+
 // Create создает новую запись
 func (c *ViewSet[T]) Create(ctx *gin.Context) {
 	if !c.authorize(ctx, "add") {
@@ -49,11 +55,7 @@ func (c *ViewSet[T]) Create(ctx *gin.Context) {
 		return
 	}
 
-	write := c.db
-	if c.Authorizer != nil {
-		write = write.Omit(clause.Associations)
-	}
-	if err := write.Create(&item).Error; err != nil {
+	if err := withoutAssociations(c.db).Create(&item).Error; err != nil {
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -126,11 +128,7 @@ func (c *ViewSet[T]) Update(ctx *gin.Context) {
 
 	// Keep the authorization scope on the UPDATE itself. Updates never inserts
 	// a missing row, unlike Save, which falls back to an upsert.
-	write := query.Session(&gorm.Session{FullSaveAssociations: true}).Model(&item).Select("*")
-	if c.Authorizer != nil {
-		write = write.Omit(clause.Associations)
-	}
-	result := write.Updates(&item)
+	result := withoutAssociations(query).Model(&item).Select("*").Updates(&item)
 	if result.Error != nil {
 		recordError(ctx, result.Error)
 		return
