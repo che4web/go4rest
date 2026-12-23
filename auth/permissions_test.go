@@ -659,6 +659,64 @@ type collection struct {
 	Notes []note `gorm:"many2many:collection_notes;" json:"notes"`
 }
 
+func TestPublicWritesSaveAssociationsByDefault(t *testing.T) {
+	f := &fixture{db: database(t), r: gin.New()}
+	must(t, f.db.AutoMigrate(&note{}, &collection{}))
+	go4rest.RegisterCRUDRoutes(f.r, "collections", go4rest.NewViewSet[collection](f.db))
+
+	status(t, f.request("POST", "/api/collections/", `{"notes":[{"name":"first"}]}`), 201)
+	var saved collection
+	must(t, f.db.Preload("Notes").First(&saved).Error)
+	if len(saved.Notes) != 1 || saved.Notes[0].Name != "first" {
+		t.Fatalf("POST saved notes %+v", saved.Notes)
+	}
+
+	body := fmt.Sprintf(`{"notes":[{"id":%d,"name":"updated"}]}`, saved.Notes[0].ID)
+	status(t, f.request("PUT", fmt.Sprintf("/api/collections/%d/", saved.ID), body), 200)
+	var updated note
+	must(t, f.db.First(&updated, saved.Notes[0].ID).Error)
+	if updated.Name != "updated" {
+		t.Errorf("PUT left nested note %+v", updated)
+	}
+}
+
+func TestPublicWritesWithoutAssociationsOnlySaveRootFields(t *testing.T) {
+	type entry struct {
+		ID       uint
+		Name     string
+		Internal string
+		NoteID   uint
+		Note     note
+	}
+	f := &fixture{db: database(t), r: gin.New()}
+	must(t, f.db.AutoMigrate(&note{}, &entry{}))
+	must(t, f.db.Create(&[]note{{ID: 1, Name: "first"}, {ID: 2, Name: "second"}}).Error)
+	v := go4rest.NewViewSet[entry](f.db.Omit("Internal").Session(&gorm.Session{}), go4rest.FullSaveAssociations(false))
+	v.PreloadField = []string{"Note"}
+	go4rest.RegisterCRUDRoutes(f.r, "entries", v)
+
+	status(t, f.request("POST", "/api/entries/", `{"Name":"created","Internal":"hidden","NoteID":1,"Note":{"name":"extra"}}`), 201)
+	var count int64
+	must(t, f.db.Model(&note{}).Count(&count).Error)
+	var saved entry
+	must(t, f.db.First(&saved).Error)
+	if count != 2 || saved.NoteID != 1 || saved.Name != "created" || saved.Internal != "" {
+		t.Errorf("POST saved %+v with %d notes", saved, count)
+	}
+
+	path := fmt.Sprintf("/api/entries/%d/", saved.ID)
+	status(t, f.request("PUT", path, `{"Name":"","Internal":"hidden","NoteID":2,"Note":{"id":1,"name":"changed"}}`), 200)
+	var original note
+	must(t, f.db.First(&original, 1).Error)
+	response := f.request("GET", path, "")
+	status(t, response, 200)
+	var updated entry
+	must(t, json.Unmarshal(response.Body.Bytes(), &updated))
+	if original.Name != "first" || updated.NoteID != 2 || updated.Note.Name != "second" || updated.Name != "" || updated.Internal != "" {
+		t.Errorf("PUT saved %+v and left original note %+v", updated, original)
+	}
+}
+
 func TestProtectedWritesDoNotModifyNestedObjects(t *testing.T) {
 	f := setup(t)
 	must(t, f.db.AutoMigrate(&note{}, &collection{}))
