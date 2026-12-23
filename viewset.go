@@ -20,22 +20,32 @@ type Model interface {
 }
 
 type ViewSet[T any] struct {
-	db              *gorm.DB
-	PreloadField    []string
-	Authorizer      Authorizer
-	PermissionModel string
+	db                   *gorm.DB
+	PreloadField         []string
+	Authorizer           Authorizer
+	PermissionModel      string
+	fullSaveAssociations bool
 }
 
 // NewViewSet creates a public ViewSet unless authorization is enabled by an
 // option. Options run during construction; initialization errors cause a panic.
 func NewViewSet[T any](db *gorm.DB, options ...ViewSetOption) *ViewSet[T] {
-	var config ViewSetConfig
+	config := ViewSetConfig{FullSaveAssociations: true}
 	for _, option := range options {
 		if err := option(db, &config); err != nil {
 			panic(fmt.Errorf("go4rest: initialize ViewSet: %w", err))
 		}
 	}
-	return &ViewSet[T]{db: db, Authorizer: config.Authorizer, PermissionModel: config.PermissionModel}
+	return &ViewSet[T]{
+		db:                   db,
+		Authorizer:           config.Authorizer,
+		PermissionModel:      config.PermissionModel,
+		fullSaveAssociations: config.FullSaveAssociations,
+	}
+}
+
+func (c *ViewSet[T]) saveAssociations() bool {
+	return c.Authorizer == nil && c.fullSaveAssociations
 }
 
 func withoutAssociations(db *gorm.DB) *gorm.DB {
@@ -55,7 +65,11 @@ func (c *ViewSet[T]) Create(ctx *gin.Context) {
 		return
 	}
 
-	if err := withoutAssociations(c.db).Create(&item).Error; err != nil {
+	write := c.db
+	if !c.saveAssociations() {
+		write = withoutAssociations(write)
+	}
+	if err := write.Create(&item).Error; err != nil {
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -128,7 +142,13 @@ func (c *ViewSet[T]) Update(ctx *gin.Context) {
 
 	// Keep the authorization scope on the UPDATE itself. Updates never inserts
 	// a missing row, unlike Save, which falls back to an upsert.
-	result := withoutAssociations(query).Model(&item).Select("*").Updates(&item)
+	var write *gorm.DB
+	if c.saveAssociations() {
+		write = query.Session(&gorm.Session{FullSaveAssociations: true})
+	} else {
+		write = withoutAssociations(query)
+	}
+	result := write.Model(&item).Select("*").Updates(&item)
 	if result.Error != nil {
 		recordError(ctx, result.Error)
 		return

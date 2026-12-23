@@ -659,7 +659,28 @@ type collection struct {
 	Notes []note `gorm:"many2many:collection_notes;" json:"notes"`
 }
 
-func TestPublicWritesOnlySaveRootFields(t *testing.T) {
+func TestPublicWritesSaveAssociationsByDefault(t *testing.T) {
+	f := &fixture{db: database(t), r: gin.New()}
+	must(t, f.db.AutoMigrate(&note{}, &collection{}))
+	go4rest.RegisterCRUDRoutes(f.r, "collections", go4rest.NewViewSet[collection](f.db))
+
+	status(t, f.request("POST", "/api/collections/", `{"notes":[{"name":"first"}]}`), 201)
+	var saved collection
+	must(t, f.db.Preload("Notes").First(&saved).Error)
+	if len(saved.Notes) != 1 || saved.Notes[0].Name != "first" {
+		t.Fatalf("POST saved notes %+v", saved.Notes)
+	}
+
+	body := fmt.Sprintf(`{"notes":[{"id":%d,"name":"updated"}]}`, saved.Notes[0].ID)
+	status(t, f.request("PUT", fmt.Sprintf("/api/collections/%d/", saved.ID), body), 200)
+	var updated note
+	must(t, f.db.First(&updated, saved.Notes[0].ID).Error)
+	if updated.Name != "updated" {
+		t.Errorf("PUT left nested note %+v", updated)
+	}
+}
+
+func TestPublicWritesWithoutAssociationsOnlySaveRootFields(t *testing.T) {
 	type entry struct {
 		ID       uint
 		Name     string
@@ -670,7 +691,7 @@ func TestPublicWritesOnlySaveRootFields(t *testing.T) {
 	f := &fixture{db: database(t), r: gin.New()}
 	must(t, f.db.AutoMigrate(&note{}, &entry{}))
 	must(t, f.db.Create(&[]note{{ID: 1, Name: "first"}, {ID: 2, Name: "second"}}).Error)
-	v := go4rest.NewViewSet[entry](f.db.Omit("Internal").Session(&gorm.Session{}))
+	v := go4rest.NewViewSet[entry](f.db.Omit("Internal").Session(&gorm.Session{}), go4rest.FullSaveAssociations(false))
 	v.PreloadField = []string{"Note"}
 	go4rest.RegisterCRUDRoutes(f.r, "entries", v)
 
